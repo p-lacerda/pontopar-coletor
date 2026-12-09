@@ -11,6 +11,8 @@
 <script>
   // Tema antes do primeiro paint (sem "piscar" claro→escuro).
   try { const t = localStorage.getItem('pp-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
+  // Quem escolheu a V2 Beta (GET /v2) volta direto para ela, inclusive pela bandeja.
+  try { if (location.pathname === '/' && localStorage.getItem('pp-ui') === 'v2') location.replace('/v2' + location.hash); } catch (e) {}
 </script>
 <style>
   :root{
@@ -90,6 +92,9 @@
   .powered-mark{flex:none;width:38px;height:38px;border-radius:11px;background:#fff;display:grid;place-items:center;
     box-shadow:0 6px 16px -6px rgba(0,0,0,.55)}
   .powered-mark img{width:26px;height:26px}
+  .v2-link{display:block;margin:2px 0 8px;font-size:12.5px;color:var(--side-muted);text-decoration:none}
+  .v2-link b{color:#fff;font-weight:650}
+  .v2-link:hover{color:#fff}
   .powered small{display:block;font-size:11px;color:var(--side-muted);letter-spacing:.2px}
   .powered b{display:block;font-size:15px;color:#fff;letter-spacing:.2px}
   .side-foot{border-top:1px solid var(--side-line);padding:14px 10px 0;display:grid;gap:10px;font-size:12.5px}
@@ -390,6 +395,7 @@
     <div class="side-foot">
       <div class="side-row"><span class="dot" id="sideDot" style="color:#a99cc8"></span>Serviço: <b id="sideSvc">—</b></div>
       <div class="side-row">Versão <b id="sideVer">{{VERSION}}</b></div>
+      <a class="v2-link" href="/v2">Experimentar o painel <b>V2 Beta</b> →</a>
       <div><button class="theme-btn" id="themeBtn" type="button"><svg class="ic"><use href="#i-moon"/></svg><span>Tema escuro</span></button></div>
     </div>
   </aside>

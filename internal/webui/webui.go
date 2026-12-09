@@ -136,6 +136,7 @@ func (s *Server) Token() string { return s.token }
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.handleIndex)
+	mux.HandleFunc("/v2", s.handleIndexV2)
 	mux.HandleFunc("/logo.png", s.asset(assets.Glyph256))
 	mux.HandleFunc("/theramais.png", s.asset(assets.TheraMais256))
 	mux.HandleFunc("/theramais.svg", s.assetAs(assets.TheraMaisSVG, "image/svg+xml"))
@@ -271,15 +272,24 @@ func (s *Server) assetAs(data []byte, contentType string) http.HandlerFunc {
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	s.servePage(w, r, "/", dashboardHTML)
+}
+
+// handleIndexV2 serve a V2 Beta do painel (mesma API, mesmo token, layout novo).
+func (s *Server) handleIndexV2(w http.ResponseWriter, r *http.Request) {
+	s.servePage(w, r, "/v2", dashboardV2HTML)
+}
+
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request, path, tpl string) {
 	if !isLoopback(r) || !isLocalHost(r.Host) {
 		http.Error(w, "somente local", http.StatusForbidden)
 		return
 	}
-	if r.URL.Path != "/" {
+	if r.URL.Path != path {
 		http.NotFound(w, r)
 		return
 	}
-	page := strings.ReplaceAll(dashboardHTML, "{{TOKEN}}", s.token)
+	page := strings.ReplaceAll(tpl, "{{TOKEN}}", s.token)
 	page = strings.ReplaceAll(page, "{{VERSION}}", s.ctrl.Version())
 	page = strings.ReplaceAll(page, "{{MODE}}", s.ctrl.Mode())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

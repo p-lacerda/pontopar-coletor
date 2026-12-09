@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -136,9 +137,22 @@ const (
 	AckFailed  = "failed"
 )
 
-// AckCommand confirma ao Thera o andamento de um comando remoto. Best-effort:
-// um servidor sem a rota (404) não pode atrapalhar o refill em si.
+// AckCommand confirma ao Thera o andamento de um refill (resultado tipado).
+// Best-effort: um servidor sem a rota (404) não pode atrapalhar o refill em si.
 func (c *Client) AckCommand(ctx context.Context, commandID, status string, result *CommandResult, errMsg string) error {
+	// Converte o ponteiro nil em interface nil: senão o genérico mandaria
+	// "result": null no ack de "running".
+	var r any
+	if result != nil {
+		r = result
+	}
+	return c.AckCommandAny(ctx, commandID, status, r, errMsg)
+}
+
+// AckCommandAny é o ack genérico dos comandos remotos: result é qualquer valor
+// serializável em JSON (objeto aninhado permitido) e vai omitido quando nil.
+// Corpo: {"commandId","status","result"?,"error"?}.
+func (c *Client) AckCommandAny(ctx context.Context, commandID, status string, result any, errMsg string) error {
 	if strings.TrimSpace(commandID) == "" {
 		return nil
 	}
@@ -163,19 +177,36 @@ func (c *Client) AckCommand(ctx context.Context, commandID, status string, resul
 	return nil
 }
 
-// Commands é a resposta do endpoint /commands (polling de comandos on-demand).
-type Commands struct {
-	PendingFullSync *PendingFullSync `json:"pendingFullSync"`
+// RemoteCommand é um comando remoto genérico (ler/cadastrar/remover usuário,
+// puxar foto, acertar relógio, chamada crua ao aparelho...). Payload fica cru:
+// cada tipo decodifica o seu no coletor.
+type RemoteCommand struct {
+	CommandID string          `json:"commandId"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload"`
 }
 
-// GetCommands consulta comandos pendentes (ex.: full-sync disparado pela web). O
-// servidor LIMPA o pendente na leitura (read-once), então um comando roda uma vez.
-func (c *Client) GetCommands(ctx context.Context) (Commands, error) {
+// Commands é a resposta do endpoint /commands (polling de comandos on-demand).
+// Commands pode vir ausente/null/vazio (servidor antigo, ou nada na fila).
+type Commands struct {
+	PendingFullSync *PendingFullSync `json:"pendingFullSync"`
+	Commands        []RemoteCommand  `json:"commands"`
+}
+
+// GetCommands consulta comandos pendentes (full-sync disparado pela web e os
+// comandos remotos genéricos). O servidor LIMPA o pendente na leitura
+// (read-once), então um comando roda uma vez.
+//
+// version é a versão do coletor (vai em v=, url-escaped): o Thera usa para saber
+// quais tipos de comando este coletor entende.
+func (c *Client) GetCommands(ctx context.Context, version string) (Commands, error) {
 	var out Commands
 	// ack=1 avisa que este coletor confirma o comando (POST /commands/ack): o
 	// Thera só reentrega um comando sem confirmação para quem anuncia isso —
-	// coletores antigos recebem uma vez só (read-once).
-	data, status, err := c.request(ctx, http.MethodGet, c.commandsURL+"?ack=1", nil, "")
+	// coletores antigos recebem uma vez só (read-once). cmds=1 anuncia que este
+	// coletor executa a lista "commands" (servidor só a manda para quem pede).
+	target := c.commandsURL + "?ack=1&cmds=1&v=" + url.QueryEscape(version)
+	data, status, err := c.request(ctx, http.MethodGet, target, nil, "")
 	if err != nil {
 		return out, err
 	}

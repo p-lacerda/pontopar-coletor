@@ -93,6 +93,67 @@ A cada `pollSeconds`:
   *StartType* do serviço entre **Automático** (sobe no boot) e **Manual**. Pelo
   painel (que roda como o serviço) a mudança não pede UAC.
 
+### Comandos remotos
+
+O Thera pode mandar comandos ao coletor (ler/cadastrar/remover usuário, puxar
+foto, acertar relógio, chamada crua ao aparelho...). Eles chegam no mesmo
+polling que já traz o refill disparado pela web — a cada 15 s, e **nunca durante
+um refill**:
+
+```
+GET {base}/commands?ack=1&cmds=1&v=<versão do coletor, url-escaped>
+→ { "pendingFullSync": null | {"startId":0,"fromUnix":0,"toUnix":0,"commandId":"..."},
+    "commands": [ {"commandId":"ck123","type":"ler_usuarios","payload":{...}} ] }
+```
+
+`commands` pode vir ausente/null/vazio (servidor antigo). Cada comando roda **em
+ordem e sincronamente**, **antes** do `pendingFullSync`:
+
+1. `POST {base}/commands/ack` `{"commandId","status":"running"}`;
+2. executa (timeout de **3 min** por comando);
+3. `POST {base}/commands/ack` `{"commandId","status":"done","result":{...}}` ou
+   `{"commandId","status":"failed","error":"..."}` (o ack final é retentado).
+
+Um comando que entra em pânico vira `failed` sem derrubar o coletor; payload
+malformado (JSON errado, campo obrigatório faltando) vira `failed` com a
+mensagem em PT-BR; comando sem `commandId` é ignorado. Cada comando aparece no
+log: `comando do Thera: <tipo> (<id>) → ok | falhou: ...`.
+
+Para localizar um usuário (remover/desativar/ativar/puxar_foto) o payload traz
+`userId` (id interno do aparelho, tem prioridade) **ou** `matricula`. Matrícula
+inexistente → `usuário não encontrado no aparelho`; repetida →
+`mais de um usuário com a matrícula X no aparelho; use userId`. Um `userId` que
+não existe falha (não cai para a matrícula).
+
+| `type` | `payload` | `result` (em `done`) |
+|---|---|---|
+| `ler_usuarios` | `{}` | `{"total":N,"usuarios":[{"userId":"12","matricula":"001","nome":"Fulano","ativo":true,"temFoto":true,"inicio":0,"fim":0}],"observacaoEnviada":true}` — também envia a observação ao Thera (`/sync/result`, best-effort; `observacaoEnviada` diz se foi) |
+| `cadastrar_usuario` | `{"matricula":"001","nome":"Fulano","ativo":true\|null,"fotoBase64":"..."\|null}` | `{"userId","matricula","nome","ativo","temFoto","criado":bool}` — matrícula e nome obrigatórios; `ativo` padrão `true`; foto aceita com ou sem `data:image/...;base64,`, de 100 B a 2 MB; `criado=false` quando a matrícula já existia (atualiza) |
+| `remover_usuario` | `{"matricula":"001"}` ou `{"userId":"12"}` | `{"removido":{"userId","matricula","nome"}}` (`destroy_objects.fcgi`) |
+| `desativar_usuario` / `ativar_usuario` | igual ao remover | `{"userId","matricula","nome","ativo":bool}` (`modify_objects.fcgi`: `end_time` = agora / 0) |
+| `puxar_foto` | `{"matricula"\|"userId","salvarNoThera":bool}` | `{"userId","matricula","nome","fotoBase64","bytes":n,"salvoNoThera":bool,"erroSalvar"?}` — sem foto → `failed: usuário sem foto no aparelho`; erro ao salvar no Thera **não** falha o comando (vai em `erroSalvar`) |
+| `sincronizar_agora` | `{}` | `{"usuariosObservados":n}` — roda o ciclo de cadastro completo agora |
+| `acertar_relogio` | `{}` | `{"horario":"<RFC3339, hora local>"}` |
+| `status_aparelho` | `{}` | `{"aparelho":<system_information.fcgi>,"coletor":{"versao","cursor","refillRodando","ultimaSincronizacao":"RFC3339"\|null,"ultimoAcertoRelogio":"RFC3339"\|null}}` — aparelho fora ainda é `done`, com `"aparelho":null,"erroAparelho":"..."` |
+| `comando_livre` | `{"endpoint":"load_objects.fcgi","metodo":"POST"\|"GET","corpo":<json>\|null,"query":{"k":"v"}\|null,"permitirEscrita":bool}` | JSON: `{"status":code,"json":<valor>}`; senão `{"status":code,"contentType":"...","base64":"..."}` |
+
+Regras do `comando_livre` (a API aplica as mesmas; o coletor confere de novo):
+
+- `endpoint` precisa casar `^[a-z0-9_]+\.fcgi$`;
+- **sempre bloqueados:** `login.fcgi`, `logout.fcgi`, `change_login.fcgi`
+  (derrubariam a sessão/senha do coletor);
+- **leitura liberada:** `load_objects.fcgi`, `get_configuration.fcgi`,
+  `system_information.fcgi`, `user_list_images.fcgi`, `user_get_image.fcgi`,
+  `session_is_valid.fcgi`. Qualquer outro exige `"permitirEscrita":true`, senão
+  `failed: o endpoint X altera o aparelho e esta chave não tem a permissão devices:raw`;
+- usa a sessão do coletor (`session=` é acrescentado; uma `session` no `query` é
+  ignorada); `metodo` padrão `POST`; `corpo` null em POST vira `{}` (no GET o
+  corpo é ignorado); 401/403 → relogin e uma nova tentativa;
+- lê até 8 MB de resposta (acima disso, `failed`); status não-2xx do aparelho
+  continua `done` (é passthrough) — só erro de rede vira `failed`.
+
+Tipo desconhecido → `failed: tipo de comando "X" não suportado por esta versão do coletor (vX.Y.Z)`.
+
 ---
 
 ## 2. Configuração (`config.json`)
@@ -325,7 +386,7 @@ internal/setup                 assistente de instalação/desinstalação (UAC)
 internal/config                carrega/valida config.json (ao lado do exe); batch/retry/overrides/ui
 internal/idface                cliente do iDFace (login, sessão, access_logs paginado, de-para, min id)
 internal/thera                 cliente do webhook /dao do Thera
-internal/collector             loop de coleta, trava anti-colapso de horário, full-sync, cursor pós-200
+internal/collector             loop de coleta, trava anti-colapso de horário, full-sync, cursor pós-200, comandos remotos
 internal/state                 estado vivo (status/contadores) + state.json
 internal/audit                 auditoria persistente (audit.jsonl) + export CSV — prova de completude
 internal/store                 cursor.json / fullsync.json com escrita atômica (temp+fsync+rename)

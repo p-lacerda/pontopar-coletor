@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -201,6 +202,53 @@ func TestTheraMaisSVGServed(t *testing.T) {
 	s.Handler().ServeHTTP(rw, req)
 	if rw.code != 200 || rw.headers.Get("Content-Type") != "image/svg+xml" || !bytes.Contains(rw.body.Bytes(), []byte("<svg")) {
 		t.Fatalf("logo TheraMais não servido como SVG: %d %q", rw.code, rw.headers.Get("Content-Type"))
+	}
+}
+
+func TestV2PageServed(t *testing.T) {
+	s, token := startTestServer(t)
+	req, _ := http.NewRequest("GET", "http://127.0.0.1/v2", nil)
+	req.RemoteAddr = "127.0.0.1:1"
+	rw := newRec()
+	s.Handler().ServeHTTP(rw, req)
+	body := rw.body.String()
+	if rw.code != 200 || !strings.Contains(body, token) || !strings.Contains(body, "V2 Beta") {
+		t.Fatalf("V2 não servida (código %d)", rw.code)
+	}
+	if strings.Contains(body, "<!--V1:") || !strings.Contains(body, "'use strict'") || !strings.Contains(body, `id="view-config"`) {
+		t.Fatal("V2 não recebeu o script/telas da V1 (marcadores V1:* sobraram)")
+	}
+}
+
+// Todo elemento que o script da V1 procura por id precisa existir exatamente uma
+// vez na página — na V1 e na V2 (que tem layout próprio mas usa o mesmo script).
+func TestV2HasEveryIDTheScriptUses(t *testing.T) {
+	routes := map[string]bool{"overview": true, "refill": true, "config": true, "logs": true}
+	hexColor := regexp.MustCompile(`^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
+	for name, page := range map[string]string{"V1": dashboardHTML, "V2": dashboardV2HTML} {
+		i := strings.Index(page, "<script>\n'use strict';")
+		if i < 0 {
+			t.Fatalf("%s: script principal não encontrado", name)
+		}
+		script := page[i:]
+		ids := map[string]bool{}
+		for _, m := range regexp.MustCompile(`'#([A-Za-z][\w-]*)`).FindAllStringSubmatch(script, -1) {
+			// fora: rotas (#config), cores (#a99cc8) e prefixos montados em código ('#f-' + id)
+			if !routes[m[1]] && !hexColor.MatchString(m[1]) && !strings.HasSuffix(m[1], "-") {
+				ids[m[1]] = true
+			}
+		}
+		for _, m := range regexp.MustCompile(`F\('(\w+)'\)`).FindAllStringSubmatch(script, -1) {
+			ids["f-"+m[1]] = true
+		}
+		if len(ids) < 50 {
+			t.Fatalf("%s: só %d ids encontrados no script — o regex do teste quebrou?", name, len(ids))
+		}
+		for id := range ids {
+			if n := strings.Count(page, `id="`+id+`"`); n != 1 {
+				t.Errorf("%s: id %q aparece %d vezes (esperado 1)", name, id, n)
+			}
+		}
 	}
 }
 

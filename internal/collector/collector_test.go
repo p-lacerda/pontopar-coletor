@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,6 +106,15 @@ type fakeThera struct {
 	cmdReads int                 // nº de leituras de /commands
 	acks     []map[string]any    // corpos recebidos em /commands/ack
 	daoDelay time.Duration       // atraso artificial no /dao (simula Thera lento)
+
+	// Comandos remotos genéricos (commands_test.go).
+	cmds           string             // JSON da lista "commands" servida em /commands (read-once)
+	cmdQuery       url.Values         // query da última leitura de /commands
+	manifest       string             // JSON servido em GET /sync (vazio = 200 sem corpo, como antes)
+	syncResults    [][]map[string]any // "users" de cada POST /sync/result
+	faces          []map[string]any   // corpos de POST /sync/face
+	failSyncResult bool               // /sync/result responde 500
+	failFace       bool               // /sync/face responde 500
 }
 
 func (ft *fakeThera) ackList() []map[string]any {
@@ -155,15 +165,62 @@ func newFakeThera() *fakeThera {
 		if strings.HasSuffix(r.URL.Path, "/commands") {
 			ft.mu.Lock()
 			ft.cmdReads++
-			p := ft.pending
-			ft.pending = "" // read-once
+			ft.cmdQuery = r.URL.Query()
+			p, cmds := ft.pending, ft.cmds
+			ft.pending, ft.cmds = "", "" // read-once
 			ft.mu.Unlock()
 			if p == "" {
-				_, _ = w.Write([]byte(`{"pendingFullSync":null}`))
-			} else {
-				_, _ = w.Write([]byte(`{"pendingFullSync":` + p + `}`))
+				p = "null"
 			}
+			resp := `{"pendingFullSync":` + p
+			if cmds != "" {
+				resp += `,"commands":` + cmds
+			}
+			_, _ = w.Write([]byte(resp + `}`))
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/sync/result") {
+			var body struct {
+				Users []map[string]any `json:"users"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ft.mu.Lock()
+			fail := ft.failSyncResult
+			if !fail {
+				ft.syncResults = append(ft.syncResults, body.Users)
+			}
+			ft.mu.Unlock()
+			if fail {
+				w.WriteHeader(500)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/sync/face") {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ft.mu.Lock()
+			fail := ft.failFace
+			if !fail {
+				ft.faces = append(ft.faces, body)
+			}
+			ft.mu.Unlock()
+			if fail {
+				w.WriteHeader(500)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/sync") {
+			ft.mu.Lock()
+			m := ft.manifest
+			ft.mu.Unlock()
+			if m != "" {
+				_, _ = w.Write([]byte(m))
+				return
+			}
 		}
 		w.WriteHeader(200)
 	}))

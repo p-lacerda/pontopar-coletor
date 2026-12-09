@@ -47,12 +47,37 @@ func (f *fake) TrayAutoStart() bool     { return f.scenario != "setup" }
 func (f *fake) DataDir() string         { return `C:\ProgramData\PontoParColetor` }
 func (f *fake) RecentAudit(n int) ([]audit.Record, error) {
 	now := time.Now()
-	return []audit.Record{
+	return append(fakeDayAudit(now), []audit.Record{
 		{Time: now.Add(-50 * time.Hour), Mode: audit.ModeFull, FromID: 0, ToID: 18452, Read: 8120, Forwarded: 8120, Verified: true, DurationMs: 94000, Note: "disparado pelo painel"},
 		{Time: now.Add(-26 * time.Hour), Mode: audit.ModeFullPartial, FromID: 0, ToID: 9001, Read: 3300, Forwarded: 3200, Err: "interrompido (retomável)", Note: "disparado pela bandeja"},
 		{Time: now.Add(-3 * time.Hour), Mode: audit.ModeFull, FromID: 0, ToID: 18990, DeviceMinID: 10871, RotatedGap: 10870, Read: 8119, Forwarded: 8119, NoRegistration: 14, Verified: true, DurationMs: 81000, Note: "disparado pelo Thera"},
 		{Time: now.Add(-9 * time.Minute), Mode: audit.ModeIncremental, FromID: 18987, ToID: 18990, Read: 3, Forwarded: 3, Verified: false},
-	}, nil
+	}...), nil
+}
+
+// fakeDayAudit simula 48 h de coleta normal (entrada, almoço e saída de um
+// turno comercial) para o gráfico "Batidas por hora" da V2 ter o que mostrar.
+func fakeDayAudit(now time.Time) []audit.Record {
+	perHour := map[int]int{6: 3, 7: 16, 8: 21, 9: 5, 10: 2, 11: 9, 12: 15, 13: 13, 14: 4, 15: 2, 16: 5, 17: 17, 18: 12, 19: 3, 20: 1}
+	var out []audit.Record
+	id := int64(18000)
+	for h := 47; h >= 0; h-- {
+		t := now.Truncate(time.Hour).Add(-time.Duration(h) * time.Hour)
+		n := perHour[t.Hour()]
+		if t.YearDay()%2 == 0 && n > 2 { // o outro dia teve um pouco menos de gente
+			n -= n / 4
+		}
+		if n == 0 {
+			continue
+		}
+		at := t.Add(25 * time.Minute)
+		if at.After(now) {
+			at = now.Add(-time.Minute)
+		}
+		out = append(out, audit.Record{Time: at, Mode: audit.ModeIncremental, FromID: id, ToID: id + int64(n), Read: n, Forwarded: n})
+		id += int64(n)
+	}
+	return out
 }
 func (f *fake) AuditCSV() ([]byte, error) { return []byte("time,mode\n"), nil }
 func (f *fake) LogTail(int) string {

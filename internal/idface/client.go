@@ -411,6 +411,31 @@ func (c *Client) destroyObjects(ctx context.Context, object string, where map[st
 	return nil
 }
 
+// modifyObjects altera campos de objetos existentes (modify_objects.fcgi). where
+// segue o formato do destroy: {"<object>": {"<campo>": valor}}. Ex.: desativar um
+// usuário = values {"end_time": agora}, where {"users": {"id": 12}}.
+func (c *Client) modifyObjects(ctx context.Context, object string, values map[string]any, where map[string]any) error {
+	if len(values) == 0 {
+		return fmt.Errorf("alteração de %s sem valores", object)
+	}
+	if len(where) == 0 {
+		// Sem filtro o aparelho alteraria TODOS os objetos: nunca mandamos isso.
+		return fmt.Errorf("alteração de %s sem filtro", object)
+	}
+	body := map[string]any{"object": object, "values": values, "where": map[string]any{object: where}}
+	data, status, err := c.postJSON(ctx, c.base+"/modify_objects.fcgi?session="+url.QueryEscape(c.Session()), body)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		c.ClearSession()
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("alterar %s respondeu %d: %s", object, status, strings.TrimSpace(string(data)))
+	}
+	return nil
+}
+
 func minutesSeconds(v *int) int {
 	if v == nil {
 		return 0

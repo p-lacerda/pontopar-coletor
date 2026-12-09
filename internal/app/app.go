@@ -89,6 +89,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 		}
 
 		col := collector.New(cfg, s.dir, s.log, s.st, s.au)
+		col.SetVersion(s.version) // vai no polling de comandos (v=) e no status_aparelho
 		s.wireUpdater(col, cfg)
 		s.setCurrent(col, cfg)
 

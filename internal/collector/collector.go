@@ -141,6 +141,10 @@ type Collector struct {
 	fullCursor      *store.Cursor
 	fullSyncRunning atomic.Bool
 
+	// version é a versão do coletor (main.version): vai no polling de comandos
+	// (v=) e nas respostas de comandos remotos. Vazio = "dev".
+	version string
+
 	updater          UpdateHook
 	updateEvery      time.Duration
 	onUpdated        OnUpdatedFunc
@@ -207,6 +211,13 @@ func (c *Collector) SetUpdater(hook UpdateHook, every time.Duration, onUpdated O
 	c.updater = hook
 	c.updateEvery = every
 	c.onUpdated = onUpdated
+}
+
+// SetVersion informa a versão do coletor (main.version, injetada por ldflags no
+// CI). O Thera recebe no polling de comandos para saber o que este coletor
+// entende, e o status_aparelho a devolve.
+func (c *Collector) SetVersion(v string) {
+	c.version = strings.TrimSpace(v)
 }
 
 // registrationFor devolve a matrícula de um user_id. Um override local (config)
@@ -309,23 +320,8 @@ func (c *Collector) tick(ctx context.Context) error {
 	// A sincronização é best-effort: indisponibilidade temporária do endpoint
 	// não pode interromper a importação fiscal das batidas.
 	if c.lastSync.IsZero() || time.Since(c.lastSync) >= c.syncEvery {
-		if err := c.syncUsers(ctx); err != nil {
-			// Falha da sincronização de CADASTROS não é "Thera fora": as batidas
-			// (/dao) seguem indo. Marcar o Thera offline aqui fazia o painel e a
-			// bandeja dizerem "sem conexão com o Thera" com tudo funcionando.
-			if c.st != nil {
-				c.st.UserSyncFail(err.Error())
-			}
-			// Mas se quem falhou foi o THERA (rede, 5xx, segredo errado), ele está
-			// fora para nós — sem isso, com o relógio ocioso, ninguém perceberia.
-			var ts *theraSideError
-			if errors.As(err, &ts) {
-				c.theraFail(err)
-			}
+		if _, err := c.syncUsersTracked(ctx); err != nil {
 			c.log.Errorf("sincronização de usuários/faces falhou (batidas continuam): %v", err)
-		} else {
-			c.theraOK()
-			c.lastSync = time.Now()
 		}
 	}
 
@@ -381,13 +377,39 @@ func (c *Collector) tick(ctx context.Context) error {
 	return tickErr
 }
 
-func (c *Collector) syncUsers(ctx context.Context) error {
+// syncUsersTracked roda syncUsers e atualiza o estado (painel) e lastSync do
+// mesmo jeito para o tick e para o comando remoto "sincronizar_agora".
+func (c *Collector) syncUsersTracked(ctx context.Context) (int, error) {
+	observed, err := c.syncUsers(ctx)
+	if err != nil {
+		// Falha da sincronização de CADASTROS não é "Thera fora": as batidas
+		// (/dao) seguem indo. Marcar o Thera offline aqui fazia o painel e a
+		// bandeja dizerem "sem conexão com o Thera" com tudo funcionando.
+		if c.st != nil {
+			c.st.UserSyncFail(err.Error())
+		}
+		// Mas se quem falhou foi o THERA (rede, 5xx, segredo errado), ele está
+		// fora para nós — sem isso, com o relógio ocioso, ninguém perceberia.
+		var ts *theraSideError
+		if errors.As(err, &ts) {
+			c.theraFail(err)
+		}
+		return observed, err
+	}
+	c.theraOK()
+	c.lastSync = time.Now()
+	return observed, nil
+}
+
+// syncUsers faz o ciclo de cadastro (manifesto do Thera → aparelho → observação
+// de volta) e devolve quantos usuários foram observados no aparelho no fim.
+func (c *Collector) syncUsers(ctx context.Context) (int, error) {
 	manifest, err := c.thera.GetSync(ctx)
 	if err != nil {
-		return theraSide(err)
+		return 0, theraSide(err)
 	}
 	if manifest.DeviceID != "" && c.cfg.DeviceIdInt() != 0 && manifest.DeviceID != itoa(c.cfg.DeviceIdInt()) {
-		return fmt.Errorf("manifesto é do device %s, configurado %s", manifest.DeviceID, itoa(c.cfg.DeviceIdInt()))
+		return 0, fmt.Errorf("manifesto é do device %s, configurado %s", manifest.DeviceID, itoa(c.cfg.DeviceIdInt()))
 	}
 	var face *thera.DeviceConfiguration
 	if manifest.Configuration != nil {
@@ -417,27 +439,27 @@ func (c *Collector) syncUsers(ctx context.Context) error {
 	// no Control iD (nome/ativação) sem confundi-las com o primeiro sync.
 	before, err := c.device.ListUsers(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := c.thera.PostSyncResult(ctx, syncObservations(before)); err != nil {
-		return theraSide(err)
+		return 0, theraSide(err)
 	}
 	// Uma alteração observada no aparelho pode ter atualizado o Thera; recarrega
 	// o manifesto para aplicar o estado resultante no mesmo ciclo.
 	manifest, err = c.thera.GetSync(ctx)
 	if err != nil {
-		return theraSide(err)
+		return 0, theraSide(err)
 	}
 	users := make([]idface.User, 0, len(manifest.Users))
 	for _, wanted := range manifest.Users {
 		image, err := c.thera.GetBinary(ctx, wanted.FaceURL)
 		if err != nil {
-			return theraSide(fmt.Errorf("face matrícula %s: %w", wanted.Registration, err))
+			return 0, theraSide(fmt.Errorf("face matrícula %s: %w", wanted.Registration, err))
 		}
 		users = append(users, idface.User{Registration: wanted.Registration, Name: wanted.Name, Enabled: wanted.Enabled, Image: image})
 	}
 	if err := c.device.UpsertUsers(ctx, users, time.Now().Unix()); err != nil {
-		return err
+		return 0, err
 	}
 	if face != nil && face.AttendanceMode == "access" && face.EnforceSchedules {
 		schedules := make([]idface.Schedule, 0, len(manifest.Configuration.Schedules))
@@ -449,7 +471,7 @@ func (c *Collector) syncUsers(ctx context.Context) error {
 			schedules = append(schedules, idface.Schedule{ScheduleID: s.ScheduleID, Name: s.Name, EmployeeRegistrations: s.EmployeeRegistrations, Rules: rules})
 		}
 		if err := c.device.ApplySchedules(ctx, schedules); err != nil {
-			return fmt.Errorf("aplicar escalas: %w", err)
+			return 0, fmt.Errorf("aplicar escalas: %w", err)
 		}
 		c.log.Infof("escalas sincronizadas no Control iD: %d", len(schedules))
 	}
@@ -458,12 +480,12 @@ func (c *Collector) syncUsers(ctx context.Context) error {
 	// de autorização sem uma regra válida.
 	if face != nil {
 		if err := c.device.SetFacialConfiguration(ctx, face.EnablePhotoUpload, face.LivenessMode, face.LimitDisplayRegion, face.IdentificationDistanceCm, face.AttendanceMode); err != nil {
-			return fmt.Errorf("aplicar configuração facial: %w", err)
+			return 0, fmt.Errorf("aplicar configuração facial: %w", err)
 		}
 	}
 	observed, err := c.device.ListUsers(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	result := make([]thera.SyncObservation, 0, len(observed))
 	importar := make(map[string]bool, len(manifest.Users))
@@ -474,22 +496,22 @@ func (c *Collector) syncUsers(ctx context.Context) error {
 		if user.ImageRegistered && importar[user.Registration] {
 			image, faceErr := c.device.GetUserImage(ctx, user.Id)
 			if faceErr != nil {
-				return fmt.Errorf("ler face matrícula %s: %w", user.Registration, faceErr)
+				return 0, fmt.Errorf("ler face matrícula %s: %w", user.Registration, faceErr)
 			}
 			if faceErr = c.thera.PostFace(ctx, user.Registration, image); faceErr != nil {
-				return theraSide(fmt.Errorf("enviar face matrícula %s: %w", user.Registration, faceErr))
+				return 0, theraSide(fmt.Errorf("enviar face matrícula %s: %w", user.Registration, faceErr))
 			}
 		}
 		result = append(result, thera.SyncObservation{UserID: itoa(user.Id), Registration: user.Registration, Name: user.Name, Enabled: user.Enabled, FaceEnrolled: user.ImageRegistered})
 	}
 	if err := c.thera.PostSyncResult(ctx, result); err != nil {
-		return theraSide(err)
+		return 0, theraSide(err)
 	}
 	if c.st != nil {
 		c.st.UserSync(len(result))
 	}
 	c.log.Infof("sincronização concluída: %d usuários observados", len(result))
-	return nil
+	return len(result), nil
 }
 
 func syncObservations(users []idface.UserSnapshot) []thera.SyncObservation {
@@ -1300,10 +1322,21 @@ func (c *Collector) CollectNow() {
 	}
 }
 
-// ackCommand confirma um comando remoto ao Thera (no-op sem commandID). O ack
-// FINAL (done/failed) é retentado com backoff: perder ele fazia o Thera achar
-// que o coletor reiniciou no meio, mesmo com o refill concluído.
+// ackCommand confirma um refill remoto ao Thera (resultado tipado). Ver
+// ackCommandAny.
 func (c *Collector) ackCommand(ctx context.Context, commandID, status string, result *thera.CommandResult, errMsg string) {
+	// Ponteiro nil vira interface nil (senão o ack iria com "result": null).
+	var r any
+	if result != nil {
+		r = result
+	}
+	c.ackCommandAny(ctx, commandID, status, r, errMsg)
+}
+
+// ackCommandAny confirma um comando remoto ao Thera (no-op sem commandID). O ack
+// FINAL (done/failed) é retentado com backoff: perder ele fazia o Thera achar
+// que o coletor reiniciou no meio, mesmo com o comando concluído.
+func (c *Collector) ackCommandAny(ctx context.Context, commandID, status string, result any, errMsg string) {
 	if commandID == "" {
 		return
 	}
@@ -1314,7 +1347,7 @@ func (c *Collector) ackCommand(ctx context.Context, commandID, status string, re
 	wait := time.Second
 	var err error
 	for i := 0; i < attempts; i++ {
-		if err = c.thera.AckCommand(ctx, commandID, status, result, errMsg); err == nil {
+		if err = c.thera.AckCommandAny(ctx, commandID, status, result, errMsg); err == nil {
 			return
 		}
 		if i == attempts-1 {
@@ -1330,12 +1363,14 @@ func (c *Collector) ackCommand(ctx context.Context, commandID, status string, re
 	c.log.Errorf("não consegui confirmar o comando %s ao Thera (%s): %v", commandID, status, err)
 }
 
-// maybeRunQueuedFullSync consulta o Thera por comandos on-demand (full-sync
-// disparado pela web) e, se houver um pendente, dispara o full-sync em segundo
-// plano (o tick pula a coleta incremental enquanto o full-sync roda). É
-// best-effort e barata: gated por commandEvery, nunca derruba o ciclo por falha
-// de rede/endpoint ausente (servidor antigo sem /commands), e não dispara se já
-// houver um full-sync em andamento.
+// maybeRunQueuedFullSync consulta o Thera por comandos on-demand. Primeiro
+// executa, EM ORDEM e sincronamente, os comandos remotos genéricos da lista
+// "commands" (ver commands.go); depois, se houver um full-sync pendente
+// (disparado pela web), dispara-o em segundo plano (o tick pula a coleta
+// incremental enquanto o full-sync roda). É best-effort: gated por
+// commandEvery, nunca derruba o ciclo por falha de rede/endpoint ausente
+// (servidor antigo sem /commands), e nem consulta se já houver um full-sync em
+// andamento.
 func (c *Collector) maybeRunQueuedFullSync(ctx context.Context) {
 	if c.commandEvery <= 0 {
 		return
@@ -1347,11 +1382,17 @@ func (c *Collector) maybeRunQueuedFullSync(ctx context.Context) {
 	if c.fullSyncRunning.Load() {
 		return // já rodando: nem consulta (o comando read-once fica pro próximo)
 	}
-	cmds, err := c.thera.GetCommands(ctx)
+	cmds, err := c.thera.GetCommands(ctx, c.versionParam())
 	if err != nil {
 		// Sem barulho: endpoint pode não existir no servidor ainda, ou rede caiu.
 		// A coleta normal não depende disto.
 		return
+	}
+	// Comandos genéricos ANTES do refill: um "sincronizar_agora"/"ler_usuarios"
+	// não disputa o aparelho com o refill que vem logo a seguir.
+	c.runRemoteCommands(ctx, cmds.Commands)
+	if ctx.Err() != nil {
+		return // desligando: o refill fica para o próximo arranque
 	}
 	fs := cmds.PendingFullSync
 	if fs == nil {
