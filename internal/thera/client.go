@@ -92,6 +92,7 @@ type Client struct {
 	daoURL      string
 	syncURL     string
 	commandsURL string
+	photoURL    string
 	http        *http.Client
 }
 
@@ -99,7 +100,21 @@ type Client struct {
 // httpClient deve ter timeout (internet).
 func New(daoURL string, httpClient *http.Client) *Client {
 	base := strings.TrimSuffix(daoURL, "/dao")
-	return &Client{daoURL: daoURL, syncURL: base + "/sync", commandsURL: base + "/commands", http: httpClient}
+	return &Client{daoURL: daoURL, syncURL: base + "/sync", commandsURL: base + "/commands", photoURL: base + "/access_photo", http: httpClient}
+}
+
+// PostAccessPhoto repassa ao Thera a foto do momento da batida que o aparelho
+// empurrou para o coletor (Monitor `access_photo`). body é o JSON já montado
+// (device_id, time, user_id, registration, access_photo). Erro se não for 2xx.
+func (c *Client) PostAccessPhoto(ctx context.Context, body []byte) error {
+	data, status, err := c.request(ctx, http.MethodPost, c.photoURL, bytes.NewReader(body), "application/json")
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return &HTTPError{Status: status, Body: strings.TrimSpace(string(data[:min(len(data), 300)]))}
+	}
+	return nil
 }
 
 // PendingFullSync é um comando de full-sync enfileirado no Thera (disparado pela

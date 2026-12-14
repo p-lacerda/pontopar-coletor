@@ -111,9 +111,13 @@ type Config struct {
 	// campo registration preenchido corretamente. Tem PRIORIDADE sobre o de-para
 	// lido do aparelho.
 	RegistrationOverrides map[string]string `json:"registrationOverrides,omitempty"`
-	Update                UpdateConfig      `json:"update"`
-	Facial                FacialConfig      `json:"facial"`
-	UI                    UIConfig          `json:"ui"`
+	// MonitorPort é a porta (na rede local) onde o coletor recebe do aparelho a
+	// foto do momento da batida (Monitor do Control iD). 0 = padrão 47115;
+	// negativo desliga o recebimento de fotos.
+	MonitorPort int          `json:"monitorPort,omitempty"`
+	Update      UpdateConfig `json:"update"`
+	Facial      FacialConfig `json:"facial"`
+	UI          UIConfig     `json:"ui"`
 }
 
 // Default devolve uma configuração inicial segura para a interface. Ela não
@@ -155,6 +159,17 @@ func (c *Config) SetDeviceId(value int64) { c.DeviceId = flexInt64(value) }
 func (c *Config) TheraDaoURL() string {
 	base := strings.TrimSuffix(c.TheraBase, "/")
 	return base + "/api/controlid/notifications/" + c.DeviceSecret + "/dao"
+}
+
+// MonitorPortOr devolve a porta do receptor de fotos (0 = desligado).
+func (c *Config) MonitorPortOr() int {
+	switch {
+	case c.MonitorPort < 0 || c.MonitorPort > 65535:
+		return 0
+	case c.MonitorPort == 0:
+		return 47115
+	}
+	return c.MonitorPort
 }
 
 // Poll devolve o intervalo de polling (default 15s).
