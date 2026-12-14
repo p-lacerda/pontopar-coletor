@@ -332,6 +332,34 @@ func (c *Client) SetFacialConfiguration(ctx context.Context, enablePhotoUpload, 
 	return nil
 }
 
+// SetMonitor aponta o Monitor do aparelho para o coletor (host:port/path) para
+// ele EMPURRAR a foto do momento da batida (`access_photo`). O Control iD não
+// guarda essa foto para leitura posterior: sem o Monitor apontado, ela se perde.
+// enablePhoto liga o envio da foto (monitor.enable_photo_upload).
+func (c *Client) SetMonitor(ctx context.Context, host string, port int, path string, enablePhoto bool) error {
+	flag := "0"
+	if enablePhoto {
+		flag = "1"
+	}
+	body := map[string]any{
+		"monitor": map[string]string{
+			"hostname":            host,
+			"port":                strconv.Itoa(port),
+			"path":                path,
+			"request_timeout":     "5000",
+			"enable_photo_upload": flag,
+		},
+	}
+	_, status, err := c.postJSON(ctx, c.base+"/set_configuration.fcgi?session="+url.QueryEscape(c.Session()), body)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("set_configuration (monitor) respondeu %d", status)
+	}
+	return nil
+}
+
 func (c *Client) loadObjects(ctx context.Context, object string, fields []string) ([]map[string]json.RawMessage, error) {
 	body := map[string]any{"object": object, "fields": fields, "limit": 10000}
 	data, status, err := c.postJSON(ctx, c.base+"/load_objects.fcgi?session="+url.QueryEscape(c.Session()), body)

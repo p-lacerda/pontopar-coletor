@@ -160,6 +160,12 @@ type Collector struct {
 	ctxMu        sync.Mutex
 	runCtx       context.Context
 	refillCancel context.CancelFunc
+
+	// fotos do momento da batida (fotos.go): receptor do Monitor do aparelho
+	monitorOuvindo atomic.Bool
+	monitorHost    string    // IP para onde o Monitor do aparelho foi apontado
+	monitorEm      time.Time // quando foi apontado
+	fotosEnviadas  atomic.Int64
 }
 
 // New monta um coletor a partir da config e do diretório-base (onde ficam
@@ -297,6 +303,7 @@ func (c *Collector) tick(ctx context.Context) error {
 		return err
 	}
 	c.deviceOK()
+	c.maybeConfigureMonitor(ctx)
 
 	if c.lastClockSync.IsZero() || time.Since(c.lastClockSync) >= c.clockSyncEvery {
 		now := time.Now().Truncate(time.Second)
@@ -1237,6 +1244,9 @@ func (c *Collector) Run(ctx context.Context) {
 	defer c.waitRefills(refillShutdownWait)
 	c.log.Infof("Coletor PontoPar iniciado · aparelho=%s · thera=%s · poll=%ds · lote=%d",
 		c.cfg.DeviceBase(), c.cfg.TheraBase, c.cfg.Poll(), c.batchSize)
+
+	// Receptor das fotos de batida que o aparelho empurra (para junto com ctx).
+	go c.serveMonitor(ctx)
 
 	poll := time.Duration(c.cfg.Poll()) * time.Second
 	nextUpdateCheck := time.Time{}
