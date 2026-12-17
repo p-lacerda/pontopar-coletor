@@ -225,7 +225,13 @@ func TestV2PageServed(t *testing.T) {
 func TestV2HasEveryIDTheScriptUses(t *testing.T) {
 	routes := map[string]bool{"overview": true, "refill": true, "config": true, "logs": true}
 	hexColor := regexp.MustCompile(`^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$`)
-	for name, page := range map[string]string{"V1": dashboardHTML, "V2": dashboardV2HTML} {
+	dashboard := strings.ReplaceAll(dashboardHTML, "\r\n", "\n")
+	pages := map[string]string{
+		"V1":                dashboard,
+		"V2":                dashboardV2HTML,
+		"V2 com V1 em CRLF": composeV2(strings.ReplaceAll(dashboard, "\n", "\r\n"), dashboardV2Template),
+	}
+	for name, page := range pages {
 		i := strings.Index(page, "<script>\n'use strict';")
 		if i < 0 {
 			t.Fatalf("%s: script principal não encontrado", name)

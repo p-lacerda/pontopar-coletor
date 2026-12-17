@@ -26,6 +26,8 @@ var dashboardV2HTML = composeV2(dashboardHTML, dashboardV2Template)
 const v2Fallback = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>PontoPar</title>`
 
 func composeV2(v1, tpl string) string {
+	// O Git no Windows pode entregar o HTML embutido com finais CRLF.
+	v1 = strings.ReplaceAll(v1, "\r\n", "\n")
 	symbols, ok1 := cutV1(v1, `<svg width="0" height="0" style="position:absolute" aria-hidden="true">`, "</svg>", true)
 	views, ok2 := cutV1(v1, "<!-- ================= REFILL ================= -->", "  </main>", false)
 	tail, ok3 := cutV1(v1, `<div class="savebar" id="savebar">`, "<script>\n'use strict';", false)
