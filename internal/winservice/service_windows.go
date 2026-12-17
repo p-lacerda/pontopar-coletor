@@ -199,6 +199,34 @@ const interactiveUsersSDDL = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLO
 // (também quando o processo sai com erro sem "crashar"), e a permissão de
 // iniciar para usuários interativos.
 func harden(s *mgr.Service) error {
+	if err := configureRecovery(s); err != nil {
+		return err
+	}
+	if sd, err := windows.SecurityDescriptorFromString(interactiveUsersSDDL); err == nil {
+		if dacl, _, derr := sd.DACL(); derr == nil {
+			// Best-effort: sem isto, a bandeja ainda consegue pedir elevação.
+			_ = windows.SetSecurityInfo(s.Handle, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+		}
+	}
+	return nil
+}
+
+// EnsureRecovery garante o reinício automático antes de substituir o executável.
+func EnsureRecovery() error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return err
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(ServiceName)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return configureRecovery(s)
+}
+
+func configureRecovery(s *mgr.Service) error {
 	// Recovery: reinicia em 5s, 15s e depois a cada 60s (a 3ª ação vale para
 	// todas as falhas seguintes); zera o contador após 1 dia. É também o
 	// mecanismo que relança o serviço após um auto-update (saída != 0).
@@ -214,12 +242,6 @@ func harden(s *mgr.Service) error {
 	// alguém notar.
 	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
 		return fmt.Errorf("configurar recovery para falhas sem crash: %w", err)
-	}
-	if sd, err := windows.SecurityDescriptorFromString(interactiveUsersSDDL); err == nil {
-		if dacl, _, derr := sd.DACL(); derr == nil {
-			// Best-effort: sem isto, a bandeja ainda consegue pedir elevação.
-			_ = windows.SetSecurityInfo(s.Handle, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
-		}
 	}
 	return nil
 }

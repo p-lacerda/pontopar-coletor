@@ -24,8 +24,10 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
-          check-latest: true
+          go-version-file: go.mod
+
+      - name: Test collector on Windows
+        run: go test ./...
 
       - name: Embed icon + version info (go-winres)
         shell: pwsh
@@ -49,7 +51,9 @@ jobs:
           #   {cmd}([_-]v?SEMVER)?([_-]{os}[_-]{arch})?(\.exe)?
           # onde {cmd} == "pontopar-coletor" (nome do exe instalado no cliente).
           $ASSET = "pontopar-coletor_${VERSION}_windows_amd64.exe"
-          $SETUP_ASSET = "PontoPar-Setup_${VERSION}_windows_amd64.exe"
+          # O instalador usa outro sufixo para os atualizadores antigos só
+          # encontrarem o executável do serviço ao procurar windows_amd64.exe.
+          $SETUP_ASSET = "PontoPar-Setup_${VERSION}_x64.exe"
           New-Item -ItemType Directory -Force dist | Out-Null
           # -H windowsgui evita abrir uma janela de terminal quando o usuário
           # dá dois cliques no programa; a interface e a bandeja são nativas.

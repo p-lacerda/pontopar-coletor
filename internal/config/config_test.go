@@ -159,3 +159,24 @@ func TestApplyInstallFileFreshInstallUsesDefaults(t *testing.T) {
 		t.Errorf("defaults não aplicados numa instalação nova: %+v", c)
 	}
 }
+
+func TestUpdateRepoDefaultsForLegacyConfig(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		repo  string
+		hours int
+	}{
+		{`{}`, DefaultUpdateRepo, 6},
+		{`{"update":{"checkHours":2}}`, DefaultUpdateRepo, 2},
+		{`{"update":{"repo":""}}`, "", 6},
+		{`{"update":{"repo":"other/collector"}}`, "other/collector", 6},
+	} {
+		var cfg Config
+		if err := json.Unmarshal([]byte(tc.raw), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Update.Repo != tc.repo || cfg.UpdateCheckHours() != tc.hours {
+			t.Errorf("%s: got repo %q and interval %d", tc.raw, cfg.Update.Repo, cfg.UpdateCheckHours())
+		}
+	}
+}

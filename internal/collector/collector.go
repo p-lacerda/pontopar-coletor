@@ -111,12 +111,11 @@ func inPeriod(n, fromUnix, toUnix int64) bool {
 type UpdateHook interface {
 	// CheckAndApply verifica e aplica update. Se updated=true, o exe no disco
 	// foi trocado e o processo precisa reiniciar (o coletor chamará
-	// OnUpdated e encerrará o loop).
+	// OnUpdated).
 	CheckAndApply(ctx context.Context) (updated bool, newVersion string, err error)
 }
 
-// OnUpdatedFunc é chamado depois que um update foi aplicado no disco e o loop
-// já parou de coletar. Para serviço: encerra o processo com código !=0 (SCM
+// OnUpdatedFunc é chamado entre ciclos de coleta após aplicar um update no disco. Para serviço: encerra o processo com código !=0 (SCM
 // reinicia). Para modo interativo: apenas loga pedindo reinício manual.
 type OnUpdatedFunc func(newVersion string)
 
@@ -140,6 +139,7 @@ type Collector struct {
 
 	fullCursor      *store.Cursor
 	fullSyncRunning atomic.Bool
+	updateMu        sync.Mutex
 
 	// version é a versão do coletor (main.version): vai no polling de comandos
 	// (v=) e nas respostas de comandos remotos. Vazio = "dev".
@@ -211,7 +211,7 @@ func New(cfg *config.Config, dir string, log Logger, st *state.State, au *audit.
 }
 
 // SetUpdater habilita o auto-update no loop. every é o intervalo entre
-// checagens; onUpdated é chamado após aplicar (com o loop já parado).
+// checagens; onUpdated é chamado após aplicar.
 // Passar hook nil desliga a checagem.
 func (c *Collector) SetUpdater(hook UpdateHook, every time.Duration, onUpdated OnUpdatedFunc) {
 	c.updater = hook
@@ -846,7 +846,12 @@ var ErrRefillRunning = errors.New("um refill já está em andamento")
 
 // Refill executa o full-sync descrito em req (ver FullSync para a mecânica).
 func (c *Collector) Refill(ctx context.Context, req RefillRequest) (FullSyncResult, error) {
-	if !c.fullSyncRunning.CompareAndSwap(false, true) {
+	if !c.updateMu.TryLock() {
+		return FullSyncResult{}, ErrCollectorRestarting
+	}
+	reserved := c.fullSyncRunning.CompareAndSwap(false, true)
+	c.updateMu.Unlock()
+	if !reserved {
 		return FullSyncResult{}, ErrRefillRunning
 	}
 	defer c.fullSyncRunning.Store(false)
@@ -1198,7 +1203,12 @@ var ErrCollectorRestarting = errors.New("o coletor está reiniciando; tente de n
 // goRefill RESERVA o refill na hora (sem corrida entre dois pedidos) e o roda em
 // segundo plano, rastreado para o desligamento esperar e confirmar ao Thera.
 func (c *Collector) goRefill(ctx context.Context, req RefillRequest) error {
-	if !c.fullSyncRunning.CompareAndSwap(false, true) {
+	if !c.updateMu.TryLock() {
+		return ErrCollectorRestarting
+	}
+	reserved := c.fullSyncRunning.CompareAndSwap(false, true)
+	c.updateMu.Unlock()
+	if !reserved {
 		return ErrRefillRunning
 	}
 	// Timeout generoso: um histórico grande pode levar dezenas de minutos.
@@ -1298,12 +1308,8 @@ func (c *Collector) Run(ctx context.Context) {
 
 		// Ponto seguro: sem batida em voo. Checa update se estiver na hora.
 		// Nunca durante um refill: o restart do update mataria o refill no meio.
-		if c.updater != nil && c.updateEvery > 0 && !nextUpdateCheck.IsZero() && time.Now().After(nextUpdateCheck) && !c.fullSyncRunning.Load() {
-			nextUpdateCheck = time.Now().Add(c.updateEvery)
-			if c.checkUpdate(ctx) {
-				// Update aplicado: o loop encerra e o onUpdated decide o restart.
-				return
-			}
+		if !nextUpdateCheck.IsZero() && time.Now().After(nextUpdateCheck) {
+			nextUpdateCheck = c.checkUpdate(ctx)
 		}
 
 		select {
@@ -1424,21 +1430,28 @@ func (c *Collector) maybeRunQueuedFullSync(ctx context.Context) {
 	}
 }
 
-// checkUpdate roda a checagem de auto-update (best-effort). Devolve true se um
-// update foi aplicado (o chamador deve encerrar o loop). Nunca derruba o
-// coletor por falha de update — só loga.
-func (c *Collector) checkUpdate(ctx context.Context) bool {
+// checkUpdate devolve o horário da próxima tentativa. Se instalou a nova
+// versão no disco, aguarda o reinício sem baixar a mesma release novamente.
+func (c *Collector) checkUpdate(ctx context.Context) time.Time {
+	c.updateMu.Lock()
+	defer c.updateMu.Unlock()
+	if c.fullSyncRunning.Load() {
+		return time.Now()
+	}
 	updated, newVersion, err := c.updater.CheckAndApply(ctx)
 	if err != nil {
 		c.log.Errorf("auto-update falhou (seguindo na versao atual): %v", err)
-		return false
+		return time.Now().Add(min(15*time.Minute, c.updateEvery))
 	}
 	if !updated {
-		return false
+		return time.Now().Add(c.updateEvery)
 	}
 	c.log.Infof("auto-update: nova versao %s aplicada no disco", newVersion)
+	if c.st != nil {
+		c.st.Flush()
+	}
 	if c.onUpdated != nil {
 		c.onUpdated(newVersion)
 	}
-	return true
+	return time.Time{}
 }

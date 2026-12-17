@@ -127,9 +127,7 @@ func (s *Supervisor) Run(ctx context.Context) {
 			<-done
 			// loop reconstrói com a nova config
 		case <-done:
-			// O coletor saiu sozinho. Em serviço, só acontece após um auto-update
-			// (onUpdated já encerrou o processo). Em interativo, após update sem
-			// restart: encerra o supervisor.
+			// O coletor saiu sozinho; encerra também o supervisor.
 			cancel()
 			return
 		}
@@ -202,7 +200,11 @@ func (s *Supervisor) startPanel(ctx context.Context) {
 }
 
 func (s *Supervisor) wireUpdater(col *collector.Collector, cfg *config.Config) {
-	up, err := updater.New(cfg, s.version, s.log)
+	var beforeApply func() error
+	if !s.interactive {
+		beforeApply = winservice.EnsureRecovery
+	}
+	up, err := updater.New(cfg, s.version, s.log, beforeApply)
 	if err != nil {
 		s.log.Errorf("aviso: auto-update não pôde iniciar: %v", err)
 		return
@@ -214,10 +216,9 @@ func (s *Supervisor) wireUpdater(col *collector.Collector, cfg *config.Config) {
 	interactive := s.interactive
 	onUpdated := func(newVersion string) {
 		if interactive {
-			s.log.Infof("nova versão %s baixada ao lado do exe; reinicie o processo para aplicar", newVersion)
+			s.log.Infof("nova versão %s instalada no disco; reinicie o processo para aplicar", newVersion)
 			return
 		}
-		s.log.Close()
 		up.RestartForUpdate()
 	}
 	col.SetUpdater(up, every, onUpdated)

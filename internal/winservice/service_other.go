@@ -59,3 +59,6 @@ func EnsureHealthy(exePath string) ([]string, error) { return nil, errNotWindows
 
 // ErrAlreadyRunning espelha o do Windows.
 var ErrAlreadyRunning = errors.New("o servico ja esta rodando")
+
+// EnsureRecovery está disponível apenas no Windows.
+func EnsureRecovery() error { return errNotWindows }

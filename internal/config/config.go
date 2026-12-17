@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const DefaultUpdateRepo = "p-lacerda/pontopar-coletor"
+
 // UpdateConfig controla o auto-update via GitHub Releases.
 type UpdateConfig struct {
 	// Repo no formato "owner/name" (ex.: "pontopar/pontopar-coletor").
@@ -120,6 +122,21 @@ type Config struct {
 	UI          UIConfig     `json:"ui"`
 }
 
+// UnmarshalJSON habilita a fonte padrão em configs legadas e preserva um repo
+// explicitamente vazio, usado para desligar o auto-update.
+func (c *Config) UnmarshalJSON(data []byte) error {
+	type plainConfig Config
+	decoded := plainConfig(*c)
+	if decoded.Update.Repo == "" {
+		decoded.Update.Repo = DefaultUpdateRepo
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*c = Config(decoded)
+	return nil
+}
+
 // Default devolve uma configuração inicial segura para a interface. Ela não
 // contém segredo nem credenciais válidas; o usuário precisa preencher e salvar
 // antes de iniciar o serviço. Isso permite abrir o programa recém-baixado sem
@@ -130,7 +147,7 @@ func Default() *Config {
 		BatchSize: 500, ForwardBatch: 200, MaxRetries: 4, RetryBackoffSeconds: 2,
 		TheraBase: "https://pediuai-api.debita.ai/thera",
 		Facial:    FacialConfig{EnablePhotoUpload: true, LivenessMode: true, LimitDisplayRegion: true, IdentificationDistanceCm: 50, TerminalMode: "attendance"},
-		Update:    UpdateConfig{Repo: "p-lacerda/pontopar-coletor", CheckHours: 6},
+		Update:    UpdateConfig{Repo: DefaultUpdateRepo, CheckHours: 6},
 		UI:        UIConfig{Enabled: &enabled, Port: 47114, Bind: "127.0.0.1"}}
 }
 

@@ -179,7 +179,7 @@ fica ao lado do executável).
 | `ui.enabled` | Liga/desliga o painel web local. Default `true`. |
 | `ui.port` | Porta do painel em `127.0.0.1`. Default `47114`. |
 | `ui.bind` | Endereço de escuta — **sempre loopback** por segurança. Default `127.0.0.1`. |
-| `update.repo` | `owner/name` do repositório das releases. **Vazio desliga o auto-update.** |
+| `update.repo` | `owner/name` do repositório das releases. Quando omitido, usa o repositório oficial. **Vazio desliga o auto-update.** |
 | `update.checkHours` | Intervalo entre checagens de update. Default `6`. |
 | `update.token` | Token do GitHub (só para repositório **privado** — ver nota abaixo). |
 
@@ -197,7 +197,7 @@ fica ao lado do executável).
 
 ## 3. Instalar pelo PontoPar Setup (recomendado)
 
-Baixe e dê dois cliques em `PontoPar-Setup_vX.Y.Z_windows_amd64.exe` na seção
+Baixe e dê dois cliques em `PontoPar-Setup_vX.Y.Z_x64.exe` na seção
 **Releases**. Ele é um instalador separado — não é o programa coletor.
 
 1. Clique em **Configurações do Control iD e Thera**.
@@ -320,7 +320,7 @@ encerra com **código de saída ≠ 0**; o SCM interpreta como falha e dispara a
 `RecoveryAction{Restart}` configurada no `install`, relançando o novo `.exe` já
 gravado. (Sair com `0` seria "parada limpa" e o SCM **não** reiniciaria.) No
 modo `run` (foreground), o coletor apenas avisa no log que há uma nova versão e
-pede reinício manual.
+pede reinício manual, mantendo a coleta até lá.
 
 ### Repositório privado
 
@@ -334,7 +334,7 @@ Cada release precisa conter:
 
 - `pontopar-coletor_vX.Y.Z_windows_amd64.exe` (o sufixo `windows_amd64.exe` é o
   que o updater casa por OS/arch);
-- `PontoPar-Setup_vX.Y.Z_windows_amd64.exe` (instalador com tela e UAC);
+- `PontoPar-Setup_vX.Y.Z_x64.exe` (instalador com tela e UAC);
 - `checksums.txt` (formato `sha256sum`: `<hash>  <nome-do-arquivo>`), listando
   exatamente o nome do `.exe` publicado.
 

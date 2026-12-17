@@ -22,7 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"time"
 
 	"github.com/creativeprojects/go-selfupdate"
 	"github.com/p-lacerda/pontopar-coletor/internal/config"
@@ -49,10 +52,11 @@ var exitFunc = os.Exit
 
 // Updater encapsula a checagem/aplicação de updates.
 type Updater struct {
-	repo    string // "owner/name"
-	token   string // opcional (repo privado)
-	current string // versão atual (main.version)
-	log     Logger
+	repo        string // "owner/name"
+	token       string // opcional (repo privado)
+	current     string // versão atual (main.version)
+	beforeApply func() error
+	log         Logger
 }
 
 // New cria um Updater a partir da config de update. Devolve (nil, nil) —
@@ -65,8 +69,8 @@ type Updater struct {
 //
 // O chamador (collector) trata *Updater nil como "não agenda checagens", então
 // devolver nil aqui é o desligamento seguro.
-func New(cfg *config.Config, currentVersion string, log Logger) (*Updater, error) {
-	if cfg.Update.Repo == "" {
+func New(cfg *config.Config, currentVersion string, log Logger, beforeApply func() error) (*Updater, error) {
+	if cfg.Update.Repo == "" || (cfg.Update.Repo == config.DefaultUpdateRepo && (runtime.GOOS != "windows" || runtime.GOARCH != "amd64")) {
 		return nil, nil
 	}
 	if !isValidSemver(currentVersion) {
@@ -74,10 +78,11 @@ func New(cfg *config.Config, currentVersion string, log Logger) (*Updater, error
 		return nil, nil
 	}
 	return &Updater{
-		repo:    cfg.Update.Repo,
-		token:   cfg.Update.Token,
-		current: currentVersion,
-		log:     log,
+		repo:        cfg.Update.Repo,
+		token:       cfg.Update.Token,
+		current:     currentVersion,
+		log:         log,
+		beforeApply: beforeApply,
 	}, nil
 }
 
@@ -93,14 +98,22 @@ func (u *Updater) buildUpdater() (*selfupdate.Updater, selfupdate.Repository, er
 	if err != nil {
 		return nil, nil, err
 	}
-	su, err := selfupdate.NewUpdater(selfupdate.Config{
-		Source:    source,
-		Validator: &selfupdate.ChecksumValidator{UniqueFilename: "checksums.txt"},
-	})
+	su, err := selfupdate.NewUpdater(u.releaseConfig(source))
 	if err != nil {
 		return nil, nil, err
 	}
 	return su, selfupdate.ParseSlug(u.repo), nil
+}
+
+func (u *Updater) releaseConfig(source selfupdate.Source) selfupdate.Config {
+	opts := selfupdate.Config{
+		Source:    source,
+		Validator: &selfupdate.ChecksumValidator{UniqueFilename: "checksums.txt"},
+	}
+	if u.repo == config.DefaultUpdateRepo {
+		opts.Filters = []string{`(?:^|/)pontopar-coletor_v[0-9]+\.[0-9]+\.[0-9]+_windows_amd64\.exe$`}
+	}
+	return opts
 }
 
 // CheckAndApply verifica se há uma versão mais nova e, se houver, baixa+valida+
@@ -109,18 +122,29 @@ func (u *Updater) buildUpdater() (*selfupdate.Updater, selfupdate.Repository, er
 // updated=true significa que o exe NO DISCO foi trocado; o processo ainda roda
 // a versão antiga e precisa ser reiniciado (ver RestartForUpdate).
 func (u *Updater) CheckAndApply(ctx context.Context) (updated bool, newVersion string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	exe, err := os.Executable()
+	if err != nil {
+		return false, "", err
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return false, "", err
+	}
 	su, slug, err := u.buildUpdater()
 	if err != nil {
 		return false, "", err
 	}
 
+	return u.checkAndApply(ctx, su, slug, exe)
+}
+
+func (u *Updater) checkAndApply(ctx context.Context, su *selfupdate.Updater, slug selfupdate.Repository, exe string) (bool, string, error) {
 	latest, found, err := su.DetectLatest(ctx, slug)
 	if err != nil {
 		if errors.Is(err, selfupdate.ErrValidationAssetNotFound) {
 			return false, "", fmt.Errorf("release sem checksums.txt: %w", err)
-		}
-		if errors.Is(err, selfupdate.ErrChecksumValidationFailed) {
-			return false, "", fmt.Errorf("download corrompido (checksum): %w", err)
 		}
 		return false, "", err
 	}
@@ -131,21 +155,19 @@ func (u *Updater) CheckAndApply(ctx context.Context) (updated bool, newVersion s
 		return false, "", nil // já está atualizado
 	}
 
-	// Baixa + valida sha256 + substitui o exe em execução.
-	rel, err := su.UpdateSelf(ctx, u.current, slug)
-	if err != nil {
+	if u.beforeApply != nil {
+		if err := u.beforeApply(); err != nil {
+			return false, "", fmt.Errorf("preparar reinício do serviço: %w", err)
+		}
+	}
+
+	if err := su.UpdateTo(ctx, latest, exe); err != nil {
 		if errors.Is(err, selfupdate.ErrChecksumValidationFailed) {
 			return false, "", fmt.Errorf("download corrompido (checksum): %w", err)
 		}
 		return false, "", fmt.Errorf("erro ao atualizar: %w", err)
 	}
-	ver := ""
-	if rel != nil {
-		ver = rel.Version()
-	} else {
-		ver = latest.Version()
-	}
-	return true, ver, nil
+	return true, latest.Version(), nil
 }
 
 // RestartForUpdate encerra o processo de modo que o SCM do Windows reinicie o
